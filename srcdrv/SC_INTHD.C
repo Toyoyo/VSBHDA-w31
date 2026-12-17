@@ -225,7 +225,21 @@ static unsigned int hda_buffer_init( struct audioout_info_s *aui, struct intelhd
 
     /* set offset for access to output stream descriptor; the first output stream descriptor is used */
 
+#ifdef VSBVXD
+	/* GCAP was read before hda_hw_init() -> azx_init_pci()
+	 * turns on PCI memory decoding. CSMWrap leaves the AMD X470 HDA
+	 * (1022:1487) with memory space off (PCI command 0000): the read gave
+	 * FFFF and the driver chose stream descriptor 15, which does not exist
+	 * there (GCAP 4401 = 4 input + 4 output streams), so the output stream
+	 * was never set up and no sound came. Memory space and bus mastering
+	 * on first; an unreadable or impossible GCAP takes the fixed default. */
+	pcibios_enable_BM_MM( &card->pci_dev );
 	gcap = card->hdac->gcap;
+	if ( gcap == 0xFFFF || ((gcap >> 8) & 0x0F) + ((gcap >> 12) & 0x0F) + ((gcap >> 3) & 0x1F) > 30 )
+		gcap = 0;
+#else
+	gcap = card->hdac->gcap;
+#endif
 	if(!(card->config_select & AUCARDSCONFIG_IHD_USE_FIXED_SDO) && (gcap & 0xF000)) // number of playback streams
 		sdo_index = (gcap >> 8) & 0x0F; /* gcap[8-11]=#input SDs */
 	else {
