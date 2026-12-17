@@ -206,6 +206,21 @@ static void azx_init_pci(struct intelhd_card_s *card)
 
 /* called by HDA_adetect() */
 
+#ifdef VSBVXD
+/* The codec command waits of hda_codec_write() / hda_codec_read().
+ * Upstream polls every 1 ms, 2000 times. Each codec command takes micro-
+ * seconds, but under Windows 3.1 one pds_delay_10us() pass is much longer
+ * than its nominal time: on an AMD X470 board (1022:1487, Realtek ALC892,
+ * WfW 3.11) the ~240 commands of the codec init took seconds, one command
+ * that never got an answer 8.6 s alone. Poll every 10 us and end the wait
+ * after HDA_WAIT_MS of real time (VMM Get_System_Time; 2000 ms = upstream's
+ * own limit) or HDA_WAIT_POLLS passes, whichever comes first. A shorter
+ * real-time limit (20 ms) was tried: the first answer can take longer. */
+#define HDA_WAIT_MS    2000
+#define HDA_WAIT_POLLS ( 2000 * 100 )
+extern unsigned vxd_get_time( void );
+#endif
+
 static unsigned int hda_buffer_init( struct audioout_info_s *aui, struct intelhd_card_s *card )
 ///////////////////////////////////////////////////////////////////////////////////////////////
 {
@@ -419,7 +434,18 @@ static int hda_codec_write(struct intelhd_card_s *chip, hda_nid_t nid, unsigned 
 	chip->corb_buffer[corbindex] = val;
 	chip->hdac->corbwp = corbindex; /* update buffer pointer */
 	/* wait till cmd has been sent */
+#ifdef VSBVXD
+	{ /* see HDA_WAIT_MS */
+		unsigned t0 = vxd_get_time(), n = 0;
+		while ( corbrp == (chip->hdac->corbrp & 0xFF) && n < HDA_WAIT_POLLS && vxd_get_time() - t0 < HDA_WAIT_MS ) {
+			pds_delay_10us(1);
+			n++;
+		}
+		timeout = ( corbrp != (chip->hdac->corbrp & 0xFF) );
+	}
+#else
 	for ( timeout = 2000; timeout && (corbrp == (chip->hdac->corbrp & 0xFF) ); timeout--, pds_delay_10us(100) );
+#endif
 #ifdef _DEBUG
 	if (!timeout) dbgprintf(("hda_codec_write: timeout error!\n"));
 #endif
@@ -446,7 +472,18 @@ static unsigned int hda_codec_read(struct intelhd_card_s *chip, hda_nid_t nid, u
 
 	if (hda_codec_write( chip, nid, verb, parm ) ) {
 		dbgprintf(( "hda_codec_read(nid=%d, verb=0x%X, parm=0x%X)", nid, verb, parm ));
+#ifdef VSBVXD
+		{ /* see HDA_WAIT_MS */
+			unsigned t0 = vxd_get_time(), n = 0;
+			while ( rirbwp == chip->hdac->rirbwp && n < HDA_WAIT_POLLS && vxd_get_time() - t0 < HDA_WAIT_MS ) {
+				pds_delay_10us(1);
+				n++;
+			}
+			timeout = ( rirbwp != chip->hdac->rirbwp );
+		}
+#else
 		for( timeout = 2000; timeout && ( rirbwp == chip->hdac->rirbwp ); timeout--, pds_delay_10us(100) );
+#endif
 		if (!timeout) {
 			dbgprintf(( " - timeout waiting for codec response\n" ));
 			return 0;
